@@ -19,10 +19,16 @@ def init_db():
             CREATE TABLE IF NOT EXISTS allocation_tickers (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ticker TEXT UNIQUE NOT NULL,
+                name TEXT DEFAULT '',
                 entry_price REAL,
                 target_pct REAL
             )
         """)
+        # Migrate: add name column if missing (existing DBs)
+        try:
+            conn.execute("ALTER TABLE allocation_tickers ADD COLUMN name TEXT DEFAULT ''")
+        except Exception:
+            pass  # column already exists
         conn.execute("""
             CREATE TABLE IF NOT EXISTS price_cache (
                 ticker TEXT NOT NULL,
@@ -62,16 +68,16 @@ def remove_portfolio_ticker(ticker: str):
 def get_allocation_tickers() -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT ticker, entry_price, target_pct FROM allocation_tickers"
+            "SELECT ticker, name, entry_price, target_pct FROM allocation_tickers"
         ).fetchall()
-    return [{"ticker": r[0], "entry_price": r[1], "target_pct": r[2]} for r in rows]
+    return [{"ticker": r[0], "name": r[1] or "", "entry_price": r[2], "target_pct": r[3]} for r in rows]
 
 
-def add_allocation_ticker(ticker: str, entry_price: float, target_pct: float):
+def add_allocation_ticker(ticker: str, entry_price: float, target_pct: float, name: str = ""):
     with get_conn() as conn:
         conn.execute(
-            "INSERT OR REPLACE INTO allocation_tickers (ticker, entry_price, target_pct) VALUES (?,?,?)",
-            (ticker.upper(), entry_price, target_pct),
+            "INSERT OR REPLACE INTO allocation_tickers (ticker, name, entry_price, target_pct) VALUES (?,?,?,?)",
+            (ticker.upper(), name, entry_price, target_pct),
         )
         conn.commit()
 

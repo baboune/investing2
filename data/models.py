@@ -55,6 +55,91 @@ def compute_fed_model():
     return df, earnings_yield_latest, earnings_yield_latest
 
 
+# ── CAPE vs Interest Rates ─────────────────────────────────────────────────────
+
+@st.cache_data(ttl=600)
+def compute_cape_vs_rates():
+    """Approximate CAPE (trailing PE as proxy) vs 10-year Treasury yield.
+
+    True CAPE uses 10-year inflation-adjusted earnings. yfinance only provides
+    ~10 years of price data and no historical earnings, so we approximate the
+    CAPE trajectory by scaling the current trailing PE inversely with S&P 500
+    price movements (higher price → higher PE, lower price → lower PE).
+    """
+
+    def _resample_monthly(series: pd.Series) -> pd.Series:
+        try:
+            return series.resample("ME").last().dropna()
+        except ValueError:
+            return series.resample("M").last().dropna()
+
+    sp_hist  = yf.Ticker("^GSPC").history(period="10y")["Close"]
+    tnx_hist = yf.Ticker("^TNX").history(period="10y")["Close"]
+
+    if sp_hist.empty or tnx_hist.empty:
+        raise ValueError("Could not fetch S&P 500 or Treasury data.")
+
+    for s in (sp_hist, tnx_hist):
+        s.index = pd.to_datetime(s.index).tz_localize(None)
+
+    sp_monthly  = _resample_monthly(sp_hist)
+    tnx_monthly = _resample_monthly(tnx_hist)
+
+    df = pd.DataFrame({"sp500": sp_monthly, "tnx": tnx_monthly}).dropna()
+    if df.empty:
+        raise ValueError("No overlapping monthly data.")
+
+    # Current trailing PE as CAPE proxy
+    spy_info = yf.Ticker("SPY").info
+    trailing_pe = spy_info.get("trailingPE") or 25.0
+
+    # Scale PE proportionally with price (PE ≈ Price / Earnings, if earnings
+    # are roughly constant over short windows, PE tracks price)
+    price_ratio = sp_monthly.reindex(df.index, method="nearest") / sp_monthly.iloc[-1]
+    df["cape"] = trailing_pe * price_ratio
+    df["treasury_yield"] = df["tnx"]
+
+    # Long-term averages for context
+    cape_avg = df["cape"].mean()
+    tnx_avg  = df["treasury_yield"].mean()
+
+    return df, trailing_pe, cape_avg, tnx_avg
+
+
+# ── Consumer Confidence vs Spending ────────────────────────────────────────────
+
+FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series}"
+
+
+@st.cache_data(ttl=3600)
+def compute_consumer_confidence():
+    """Fetch U. Michigan Consumer Sentiment and Personal Consumption
+    Expenditures from FRED, compute year-over-year % changes."""
+
+    umcsent = pd.read_csv(
+        FRED_CSV.format(series="UMCSENT"),
+        parse_dates=["observation_date"], index_col="observation_date",
+    ).squeeze("columns")
+
+    pce = pd.read_csv(
+        FRED_CSV.format(series="PCE"),
+        parse_dates=["observation_date"], index_col="observation_date",
+    ).squeeze("columns")
+
+    # Fill gaps before computing YOY % change (12-month)
+    umcsent = umcsent.ffill()
+    pce = pce.ffill()
+    conf_yoy = umcsent.pct_change(12, fill_method=None) * 100
+    spend_yoy = pce.pct_change(12, fill_method=None) * 100
+
+    df = pd.DataFrame({
+        "confidence_yoy": conf_yoy,
+        "spending_yoy": spend_yoy,
+    }).dropna()
+
+    return df
+
+
 # ── Expected return models ─────────────────────────────────────────────────────
 
 def historical_return(prices: pd.Series) -> float:

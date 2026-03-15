@@ -28,8 +28,13 @@ def fetch_price_history(ticker: str, days: int) -> pd.Series:
 
 @st.cache_data(ttl=300)
 def fetch_current_price(ticker: str) -> float:
-    info = yf.Ticker(ticker).fast_info
-    return getattr(info, "last_price", float("nan"))
+    try:
+        hist = yf.Ticker(ticker).history(period="5d")
+        if not hist.empty:
+            return float(hist["Close"].iloc[-1])
+    except Exception:
+        pass
+    return float("nan")
 
 
 def validate_ticker(ticker: str) -> bool:

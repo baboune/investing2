@@ -41,7 +41,7 @@ def render_allocation_tab():
         remove_allocation_ticker(remove_alloc)
         st.rerun()
 
-    # ── Holdings table ─────────────────────────────────────────────────────────
+    # ── Holdings table (editable) ────────────────────────────────────────────────
     records = []
     for row in alloc_rows:
         t     = row["ticker"]
@@ -50,13 +50,56 @@ def render_allocation_tab():
         pct_v = ((curr - entry) / entry * 100) if entry and not np.isnan(curr) else float("nan")
         records.append({
             "Ticker":           t,
+            "Name":             row["name"],
             "Entry Price":      entry,
-            "Current Price":    round(curr, 2) if not np.isnan(curr) else "N/A",
-            "% Change":         round(pct_v, 2) if not np.isnan(pct_v) else "N/A",
+            "Current Price":    round(curr, 2) if not np.isnan(curr) else None,
+            "% Change":         round(pct_v, 2) if not np.isnan(pct_v) else None,
             "Target Alloc (%)": row["target_pct"],
         })
 
-    st.dataframe(pd.DataFrame(records), width="stretch", hide_index=True)
+    edit_df = pd.DataFrame(records)
+
+    # Compute current allocation % from current prices
+    total_value = edit_df["Current Price"].sum()
+    if total_value > 0:
+        edit_df.insert(
+            edit_df.columns.get_loc("Target Alloc (%)"),
+            "Current Alloc (%)",
+            (edit_df["Current Price"] / total_value * 100).round(2),
+        )
+    else:
+        edit_df.insert(
+            edit_df.columns.get_loc("Target Alloc (%)"),
+            "Current Alloc (%)",
+            None,
+        )
+
+    edited = st.data_editor(
+        edit_df,
+        width="stretch",
+        hide_index=True,
+        disabled=["Ticker", "Current Price", "% Change", "Current Alloc (%)"],
+        column_config={
+            "Ticker":            st.column_config.TextColumn("Ticker"),
+            "Name":              st.column_config.TextColumn("Name"),
+            "Entry Price":       st.column_config.NumberColumn("Entry Price", min_value=0.0, step=0.01, format="%.2f"),
+            "Current Price":     st.column_config.NumberColumn("Current Price", format="%.2f"),
+            "% Change":          st.column_config.NumberColumn("% Change", format="%.2f"),
+            "Current Alloc (%)": st.column_config.NumberColumn("Current Alloc (%)", format="%.2f"),
+            "Target Alloc (%)":  st.column_config.NumberColumn("Target Alloc (%)", min_value=0.0, max_value=100.0, step=0.5, format="%.1f"),
+        },
+        key="allocation_editor",
+    )
+
+    # Persist any edits back to the DB
+    for _, row in edited.iterrows():
+        orig = next((r for r in records if r["Ticker"] == row["Ticker"]), None)
+        if orig and (row["Entry Price"] != orig["Entry Price"]
+                     or row["Target Alloc (%)"] != orig["Target Alloc (%)"]
+                     or row["Name"] != orig["Name"]):
+            add_allocation_ticker(row["Ticker"], row["Entry Price"], row["Target Alloc (%)"], row["Name"])
+            st.cache_data.clear()
+
     st.divider()
 
     # ── Allocation charts ──────────────────────────────────────────────────────
@@ -122,7 +165,7 @@ def render_allocation_tab():
         return ""
 
     st.dataframe(
-        drift_df.style.applymap(color_drift, subset=["Drift (%)"]),
+        drift_df.style.map(color_drift, subset=["Drift (%)"]),
         width="stretch", hide_index=True,
     )
 
